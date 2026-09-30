@@ -44,6 +44,11 @@ Dataset Creation
 * Top Archive Candidates
 * Smart File Analyzer
 
+
+## Running with Docker
+docker build -t storage-tiering-app .
+docker run -p 5000:5000 storage-tiering-app
+
 ## Business Impact
 
 The system helps organizations identify underutilized files, optimize storage allocation, and reduce storage costs through intelligent archiving recommendations.
