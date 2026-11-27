@@ -1,7 +1,11 @@
+# 
+
+
+
 import pandas as pd
 import os
 import plotly.express as px
-from flask import Flask, render_template, request, send_file
+from flask import Flask, render_template, request, send_file, jsonify
 import joblib
 from datetime import datetime
 app = Flask(__name__)
@@ -122,13 +126,18 @@ def predict_storage_tier(
     days_since_last_access
 ):
 
-    prediction = rf.predict([[
-        file_size,
-        access_frequency,
-        days_since_last_access
-    ]])
+    X = pd.DataFrame(
+        [[file_size, access_frequency, days_since_last_access]],
+        columns=[
+            'file_size_mb',
+            'access_frequency',
+            'days_since_last_access'
+        ]
+    )
 
-    return prediction[0]
+    return rf.predict(X)[0]
+
+
 def get_recommendation(
     tier,
     file_size,
@@ -408,5 +417,124 @@ def download():
 
 
 
+
+# ---------------------------------------------------------------
+# REST API  (returns JSON instead of HTML pages)
+# ---------------------------------------------------------------
+API_FIELDS = [
+    'file_size_mb',
+    'access_frequency',
+    'days_since_last_access'
+]
+
+
+def parse_file_record(record):
+    """Validate one file record. Returns (values, error_message)."""
+
+    if not isinstance(record, dict):
+        return None, "Each file must be a JSON object"
+
+    missing = [f for f in API_FIELDS if f not in record]
+    if missing:
+        return None, f"Missing fields: {missing}"
+
+    try:
+        values = [float(record[f]) for f in API_FIELDS]
+    except (TypeError, ValueError):
+        return None, "All fields must be numbers"
+
+    if any(v < 0 for v in values):
+        return None, "Values cannot be negative"
+
+    return values, None
+
+
+def build_api_result(file_size, access_frequency, days):
+
+    result = analyze_file(file_size, access_frequency, days)
+
+    return {
+        "storage_tier": str(result["Storage Tier"]),
+        "recommendation": result["Recommendation"],
+        "estimated_monthly_savings": round(
+            float(result["Estimated Monthly Savings"]), 2
+        )
+    }
+
+
+@app.route('/api/health', methods=['GET'])
+def api_health():
+
+    return jsonify({"status": "ok"}), 200
+
+
+@app.route('/api/predict', methods=['POST'])
+def api_predict():
+
+    data = request.get_json(silent=True)
+
+    if data is None:
+        return jsonify({"error": "Please send a JSON body"}), 400
+
+    values, error = parse_file_record(data)
+
+    if error:
+        return jsonify({"error": error}), 400
+
+    return jsonify(build_api_result(*values)), 200
+
+
+@app.route('/api/predict/batch', methods=['POST'])
+def api_predict_batch():
+
+    data = request.get_json(silent=True)
+
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get('files'), list)
+    ):
+        return jsonify({"error": "Send {'files': [ ... ]}"}), 400
+
+    if len(data['files']) > 1000:
+        return jsonify({"error": "Maximum 1000 files per request"}), 400
+
+    results = []
+
+    for i, record in enumerate(data['files']):
+
+        values, error = parse_file_record(record)
+
+        if error:
+            results.append({"index": i, "error": error})
+        else:
+            item = build_api_result(*values)
+            item["index"] = i
+            results.append(item)
+
+    return jsonify({"results": results}), 200
+
+
+@app.errorhandler(404)
+def not_found(e):
+
+    if request.path.startswith('/api/'):
+        return jsonify({"error": "Endpoint not found"}), 404
+
+    return e
+
+
+@app.errorhandler(405)
+def method_not_allowed(e):
+
+    if request.path.startswith('/api/'):
+        return jsonify({"error": "Method not allowed"}), 405
+
+    return e
+
+
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    app.run(
+        host='0.0.0.0',
+        port=int(os.environ.get('PORT', 5000)),
+        debug=os.environ.get('FLASK_DEBUG') == '1'
+    )
